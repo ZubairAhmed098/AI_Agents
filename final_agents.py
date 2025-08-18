@@ -10,12 +10,14 @@ from agno.models.groq import Groq
 from agno.tools.file import FileTools
 from agno.tools.duckduckgo import DuckDuckGoTools
 from agno.tools.yfinance import YFinanceTools
+from agno.tools.openweather import OpenWeatherTools
 
 
 # ===== Environment / API Keys =====
 env_values = dotenv_values(".env")
 GroqAPIKey = env_values.get("GroqAPIKey")
 os.environ["GROQ_API_KEY"] = GroqAPIKey
+os.environ["OPENWEATHER_API_KEY"] = env_values.get("OPENWEATHER_API_KEY")
 
 # ===== Base Path =====
 base_path = Path("C:/Users/findz/OneDrive/desktop/practice/ai_agents/test/")
@@ -68,19 +70,40 @@ finance_agent = Agent(
     markdown=True,
 )
 
+# ===== Weather Agent (OpenWeather) using Groq =====
+weather_agent = Agent(
+    name="Weather Agent",
+    role="Get current and forecast weather data",
+    model=Groq(id="llama-3.3-70b-versatile"),
+    tools=[OpenWeatherTools(units="metric")],  # you can change to "metric" if preferred
+    instructions="Provide concise weather summaries including temperature, humidity, and conditions.",
+    show_tool_calls=True,
+    markdown=True,
+)
+
 # ===== Router Agent (decides which agent to use) =====
 router_agent = Agent(
     name="Router",
     role="Decide which specialized agent should handle the user's query",
     model=Groq(id="llama-3.3-70b-versatile"),
     tools=[],  # no external tools; just classification
+    #instructions=[
+    #    "Classify the user's input into one of: 'web', 'finance', or 'file'.",
+    #    "Use 'web' for general web lookups, facts, news, 'what is', 'who is', or anything needing online sources.",
+    #    "Use 'finance' for tickers (e.g., AAPL, TSLA), prices, company info, analyst recommendations.",
+    #    "Use 'file' for listing/searching files by glob patterns like '*.txt', '*.csv', 'report*.pdf', etc.",
+    #    "If the user clearly provides a file glob/pattern, prefer 'file'.",
+    #    "Output ONLY compact JSON with keys: route, query. Example: {\"route\":\"web\",\"query\":\"...\"}",
+    #    "Do not include markdown or prose—JSON only.",
+    #],
     instructions=[
-        "Classify the user's input into one of: 'web', 'finance', or 'file'.",
-        "Use 'web' for general web lookups, facts, news, 'what is', 'who is', or anything needing online sources.",
-        "Use 'finance' for tickers (e.g., AAPL, TSLA), prices, company info, analyst recommendations.",
-        "Use 'file' for listing/searching files by glob patterns like '*.txt', '*.csv', 'report*.pdf', etc.",
+        "Classify the user's input into one of: 'web', 'finance', 'file', or 'weather'.",
+        "Use 'web' for general web lookups, facts, news, 'what is', 'who is', etc.",
+        "Use 'finance' for tickers (AAPL, TSLA), prices, company info, analyst recommendations.",
+        "Use 'file' for listing/searching files by glob patterns like '*.txt', '*.csv', etc.",
         "If the user clearly provides a file glob/pattern, prefer 'file'.",
-        "Output ONLY compact JSON with keys: route, query. Example: {\"route\":\"web\",\"query\":\"...\"}",
+        "Use 'weather' for queries about current or forecast weather, temperature, conditions, etc.",
+        "Output ONLY compact JSON with keys: route, query. Example: {\"route\":\"weather\",\"query\":\"...\"}",
         "Do not include markdown or prose—JSON only.",
     ],
     show_tool_calls=False,
@@ -153,6 +176,11 @@ def run_finance_lookup(q: str):
     resp = finance_agent.run(q, allow_tool_execution=True)
     print(resp.content or resp)
 
+def run_weather_lookup(q: str):
+    print(f"\n[Weather] {q}")
+    resp = weather_agent.run(q, allow_tool_execution=True)
+    print(resp.content or resp)
+
 # ===== Routing helpers =====
 def manual_override(user_in: str):
     """Allow 'web: ...' or 'fin: ...' manual overrides; returns (route, query) or None."""
@@ -188,14 +216,36 @@ def llm_route(user_in: str):
             return ("web", user_in)
     route = decision.get("route", "").strip().lower()
     query = decision.get("query", "").strip() or user_in
-    if route not in {"web", "finance", "file"}:
+    route = decision.get("route", "").strip().lower()
+    query = decision.get("query", "").strip() or user_in
+    
+    # Accept weather as a valid route
+    valid_routes = {"web", "finance", "file", "weather"}
+    if route not in valid_routes:
+        # Heuristic fallback
+        low = user_in.lower()
         if any(x in user_in for x in ["*.", "?*", "*?"]):
             route = "file"
-        elif user_in.strip().isupper() and 1 <= len(user_in.strip()) <= 5:
+        elif low.startswith(("price ", "ticker ", "quote ")) or (
+            user_in.strip().isupper() and 1 <= len(user_in.strip()) <= 5
+        ):
             route = "finance"
+        elif any(k in low for k in ["weather", "temperature", "forecast", "humidity", "wind"]):
+            route = "weather"
         else:
             route = "web"
+    
     return (route, query)
+
+    #if route not in {"web", "finance", "file"}:
+    #    if any(x in user_in for x in ["*.", "?*", "*?"]):
+    #        route = "file"
+    #    elif user_in.strip().isupper() and 1 <= len(user_in.strip()) <= 5:
+    #        route = "finance"
+    #    else:
+    #        route = "web"
+    #return (route, query)
+
 
 def dispatch(user_in: str):
     # 1) Manual override if provided
@@ -214,6 +264,8 @@ def dispatch(user_in: str):
         run_web_search(query)
     elif route == "finance":
         run_finance_lookup(query)
+    elif route == "weather":
+        run_weather_lookup(query)
     else:
         run_file_search(query)
 
@@ -230,6 +282,7 @@ if __name__ == "__main__":
         "  *.csv\n"
         "  web: compare M2 vs Snapdragon X Elite\n"
         "  fin: Show analyst recommendations for MSFT\n"
+        "  weather: What's the current weather in Tokyo?\n"
         "  exit\n"
     )
     while True:
